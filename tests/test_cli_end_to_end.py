@@ -108,6 +108,29 @@ def test_full_run_with_openai_style_backend_and_resume(url, tmp_path):
     assert (out / "summary.md").exists() and (out / "repair_curve.png").exists()
 
 
+def test_resume_rejects_modified_config(monkeypatch, tmp_path):
+    from cpsr import run
+
+    runs = []
+    monkeypatch.setattr(run.Experiment, "run", lambda self, instances: runs.append(instances))
+    args = ["cpsr.run", "--backend", "mock", "--families", "tsp", "--max-size", "1",
+            "--samples", "1", "--out", str(tmp_path)]
+    monkeypatch.setattr(sys, "argv", args)
+    config = tmp_path / "config.json"
+    run.main()
+    saved_config = config.read_bytes()
+
+    run.main()
+    assert config.read_bytes() == saved_config
+    assert len(runs) == 2
+
+    monkeypatch.setattr(sys, "argv", [*args, "--temperature", "0.1"])
+    with pytest.raises(SystemExit, match=r"config\.json.*settings\.temperature"):
+        run.main()
+    assert config.read_bytes() == saved_config
+    assert len(runs) == 2
+
+
 def test_provider_error_stops_cleanly(url, tmp_path):
     state["status"] = 401
     res = cli("--backend", "openai", "--base-url", url, "--model", "fake", "--families", "tsp",

@@ -27,6 +27,29 @@ from .llm import BackendError, make_backend
 from .pipeline import Experiment, Settings
 
 
+def ensure_run_config(path: Path, config: dict) -> None:
+    try:
+        with path.open("x", encoding="utf-8") as handle:
+            json.dump(config, handle, indent=2)
+        return
+    except FileExistsError:
+        pass
+
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(saved, dict) or not isinstance(saved.get("settings"), dict):
+        raise ValueError("expected a saved configuration with a settings object")
+
+    saved_settings = saved.pop("settings")
+    settings = config["settings"]
+    missing = object()
+    different = [name for name in sorted((saved.keys() | config.keys()) - {"settings"})
+                 if saved.get(name, missing) != config.get(name, missing)]
+    different.extend(f"settings.{name}" for name in sorted(saved_settings.keys() | settings.keys())
+                     if saved_settings.get(name, missing) != settings.get(name, missing))
+    if different:
+        raise ValueError(f"different configuration fields: {', '.join(different)}")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Run the three conditions on all instances.",
                                  formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
@@ -67,12 +90,17 @@ def main() -> None:
                            max_tokens=args.max_tokens, send_seed=not args.no_seed, extra_body=extra)
     settings = Settings(args.samples, args.temperature, args.repair_rounds, args.timeout,
                         args.mem_mb or None, args.sleep, args.reveal_optimum)
-    args.out.mkdir(parents=True, exist_ok=True)
-    (args.out / "config.json").write_text(json.dumps({
+    config_path = args.out / "config.json"
+    config = {
         "backend": backend.id, "settings": vars(settings), "n_instances": len(instances),
         "max_tokens": args.max_tokens, "extra_body": extra, "base_url": args.base_url,
         "python": platform.python_version(), "ortools": ortools.__version__, "cpsr": __version__,
-    }, indent=2))
+    }
+    try:
+        args.out.mkdir(parents=True, exist_ok=True)
+        ensure_run_config(config_path, config)
+    except (OSError, ValueError) as e:
+        sys.exit(f"Cannot resume with {config_path}: {e}. Use a new --out directory.")
     try:
         Experiment(backend, args.out, settings).run(instances)
     except BackendError as e:
